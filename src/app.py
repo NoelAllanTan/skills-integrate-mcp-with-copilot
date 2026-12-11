@@ -5,11 +5,18 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import RedirectResponse
+import hashlib
+import hmac
+import json
 import os
+import secrets
+import time
 from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
@@ -18,6 +25,114 @@ app = FastAPI(title="Mergington High School API",
 current_dir = Path(__file__).parent
 app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
           "static")), name="static")
+
+TEACHER_CREDENTIALS_FILE = Path(__file__).with_name("teachers.json")
+PASSWORD_HASH_ITERATIONS = 310_000
+SESSION_DURATION_SECONDS = 8 * 60 * 60
+teacher_sessions: dict[str, tuple[str, float]] = {}
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+def _load_teacher_credentials() -> dict:
+    try:
+        credentials = json.loads(
+            TEACHER_CREDENTIALS_FILE.read_text(encoding="utf-8")
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials are not configured",
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials file is invalid",
+        ) from exc
+
+    if not isinstance(credentials, dict):
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials file is invalid",
+        )
+    return credentials
+
+
+def _is_valid_teacher(username: str, password: str) -> bool:
+    teacher = _load_teacher_credentials().get(username)
+    if not isinstance(teacher, dict):
+        return False
+
+    salt_value = teacher.get("salt")
+    password_hash_value = teacher.get("password_hash")
+    if not isinstance(salt_value, str) or not isinstance(password_hash_value, str):
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials file is invalid",
+        )
+
+    try:
+        salt = bytes.fromhex(salt_value)
+        expected_hash = bytes.fromhex(password_hash_value)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials file is invalid",
+        ) from exc
+
+    if len(salt) < 16 or len(expected_hash) != 32:
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher credentials file is invalid",
+        )
+
+    actual_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        PASSWORD_HASH_ITERATIONS,
+    )
+    return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def _get_authenticated_session(
+    authorization: str | None = Header(default=None),
+) -> tuple[str, str]:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Teacher sign-in required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = authorization.removeprefix("Bearer ").strip()
+    session = teacher_sessions.get(token)
+    if session is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Teacher session is invalid or expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    username, expires_at = session
+    if expires_at <= time.monotonic():
+        teacher_sessions.pop(token, None)
+        raise HTTPException(
+            status_code=401,
+            detail="Teacher session is invalid or expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return token, username
+
+
+def _require_teacher(
+    session: tuple[str, str] = Depends(_get_authenticated_session),
+) -> str:
+    return session[1]
+
 
 # In-memory activity database
 activities = {
@@ -88,8 +203,40 @@ def get_activities():
     return activities
 
 
+@app.post("/auth/login")
+def login(credentials: LoginRequest):
+    if not _is_valid_teacher(credentials.username, credentials.password):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = secrets.token_urlsafe(32)
+    teacher_sessions[token] = (
+        credentials.username,
+        time.monotonic() + SESSION_DURATION_SECONDS,
+    )
+    return {"token": token, "username": credentials.username}
+
+
+@app.get("/auth/session")
+def get_session(username: str = Depends(_require_teacher)):
+    return {"username": username}
+
+
+@app.post("/auth/logout")
+def logout(session: tuple[str, str] = Depends(_get_authenticated_session)):
+    teacher_sessions.pop(session[0], None)
+    return {"message": "Logged out"}
+
+
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    _teacher: str = Depends(_require_teacher),
+):
     """Sign up a student for an activity"""
     # Validate activity exists
     if activity_name not in activities:
@@ -111,7 +258,11 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    _teacher: str = Depends(_require_teacher),
+):
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
