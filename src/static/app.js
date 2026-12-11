@@ -3,6 +3,54 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
+  const accountButton = document.getElementById("account-button");
+  const accountLabel = document.getElementById("account-label");
+  const loginDialog = document.getElementById("login-dialog");
+  const loginForm = document.getElementById("login-form");
+  const loginError = document.getElementById("login-error");
+  const teacherInfo = document.getElementById("teacher-info");
+  let sessionToken = sessionStorage.getItem("teacherToken");
+  let teacherUsername = "";
+
+  function updateTeacherControls() {
+    const isTeacher = Boolean(sessionToken);
+    signupForm.closest("section").hidden = !isTeacher;
+    teacherInfo.hidden = isTeacher;
+    accountLabel.textContent = isTeacher
+      ? `${teacherUsername} · Sign out`
+      : "Teacher login";
+  }
+
+  function clearTeacherSession() {
+    sessionToken = null;
+    teacherUsername = "";
+    sessionStorage.removeItem("teacherToken");
+    updateTeacherControls();
+  }
+
+  async function restoreTeacherSession() {
+    if (!sessionToken) {
+      updateTeacherControls();
+      return;
+    }
+
+    try {
+      const response = await fetch("/auth/session", {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (!response.ok) {
+        clearTeacherSession();
+        return;
+      }
+
+      const result = await response.json();
+      teacherUsername = result.username;
+      updateTeacherControls();
+    } catch (error) {
+      clearTeacherSession();
+      console.error("Error restoring teacher session:", error);
+    }
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -12,6 +60,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
+      activitySelect.replaceChildren(activitySelect.options[0]);
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -21,7 +70,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const spotsLeft =
           details.max_participants - details.participants.length;
 
-        // Create participants HTML with delete icons instead of bullet points
+        // Only signed-in teachers can change participant registrations.
         const participantsHTML =
           details.participants.length > 0
             ? `<div class="participants-section">
@@ -29,8 +78,14 @@ document.addEventListener("DOMContentLoaded", () => {
               <ul class="participants-list">
                 ${details.participants
                   .map(
-                    (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
+                    (email) => `<li>
+                      <span class="participant-email">${email}</span>
+                      ${
+                        sessionToken
+                          ? `<button class="delete-btn" data-activity="${name}" data-email="${email}">Unregister</button>`
+                          : ""
+                      }
+                    </li>`
                   )
                   .join("")}
               </ul>
@@ -80,6 +135,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/unregister?email=${encodeURIComponent(email)}`,
         {
           method: "DELETE",
+          headers: { Authorization: `Bearer ${sessionToken}` },
         }
       );
 
@@ -92,6 +148,10 @@ document.addEventListener("DOMContentLoaded", () => {
         // Refresh activities list to show updated participants
         fetchActivities();
       } else {
+        if (response.status === 401) {
+          clearTeacherSession();
+          fetchActivities();
+        }
         messageDiv.textContent = result.detail || "An error occurred";
         messageDiv.className = "error";
       }
@@ -124,6 +184,7 @@ document.addEventListener("DOMContentLoaded", () => {
         )}/signup?email=${encodeURIComponent(email)}`,
         {
           method: "POST",
+          headers: { Authorization: `Bearer ${sessionToken}` },
         }
       );
 
@@ -137,6 +198,10 @@ document.addEventListener("DOMContentLoaded", () => {
         // Refresh activities list to show updated participants
         fetchActivities();
       } else {
+        if (response.status === 401) {
+          clearTeacherSession();
+          fetchActivities();
+        }
         messageDiv.textContent = result.detail || "An error occurred";
         messageDiv.className = "error";
       }
@@ -155,6 +220,72 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Initialize app
-  fetchActivities();
+  accountButton.addEventListener("click", async () => {
+    if (!sessionToken) {
+      loginError.classList.add("hidden");
+      loginDialog.showModal();
+      return;
+    }
+
+    try {
+      const response = await fetch("/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (response.status === 401) {
+        clearTeacherSession();
+        fetchActivities();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error("Unable to end the teacher session.");
+      }
+      clearTeacherSession();
+      fetchActivities();
+    } catch (error) {
+      messageDiv.textContent = error.message;
+      messageDiv.className = "error";
+      messageDiv.classList.remove("hidden");
+    }
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    loginError.classList.add("hidden");
+
+    try {
+      const response = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        loginError.textContent = result.detail || "Unable to sign in.";
+        loginError.classList.remove("hidden");
+        return;
+      }
+
+      sessionToken = result.token;
+      teacherUsername = result.username;
+      sessionStorage.setItem("teacherToken", sessionToken);
+      loginForm.reset();
+      loginDialog.close();
+      updateTeacherControls();
+      fetchActivities();
+    } catch (error) {
+      loginError.textContent = "Unable to sign in. Please try again.";
+      loginError.classList.remove("hidden");
+      console.error("Error signing in:", error);
+    }
+  });
+
+  document.getElementById("cancel-login").addEventListener("click", () => {
+    loginDialog.close();
+  });
+
+  restoreTeacherSession().finally(fetchActivities);
 });

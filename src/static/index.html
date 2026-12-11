@@ -8,6 +8,10 @@
   </head>
   <body>
     <header>
+      <button id="account-button" class="account-button" type="button">
+        <span aria-hidden="true">👤</span>
+        <span id="account-label">Teacher login</span>
+      </button>
       <h1>Mergington High School</h1>
       <h2>Extracurricular Activities</h2>
     </header>
@@ -21,8 +25,8 @@
         </div>
       </section>
 
-      <section id="signup-container">
-        <h3>Sign Up for an Activity</h3>
+      <section id="signup-container" hidden>
+        <h3>Register a Student for an Activity</h3>
         <form id="signup-form">
           <div class="form-group">
             <label for="email">Student Email:</label>
@@ -39,11 +43,35 @@
         </form>
         <div id="message" class="hidden"></div>
       </section>
+
+      <section id="teacher-info" aria-live="polite">
+        <h3>Teacher Sign-in Required</h3>
+        <p>Students can view activities and participants. Teachers can sign in to register or unregister students.</p>
+      </section>
     </main>
 
     <footer>
       <p>&copy; 2026 Mergington High School</p>
     </footer>
+
+    <dialog id="login-dialog" aria-labelledby="login-title">
+      <form id="login-form">
+        <h2 id="login-title">Teacher Sign In</h2>
+        <div class="form-group">
+          <label for="username">Username:</label>
+          <input type="text" id="username" autocomplete="username" required />
+        </div>
+        <div class="form-group">
+          <label for="password">Password:</label>
+          <input type="password" id="password" autocomplete="current-password" required />
+        </div>
+        <div class="dialog-actions">
+          <button type="submit">Sign In</button>
+          <button id="cancel-login" class="secondary-button" type="button">Cancel</button>
+        </div>
+        <p id="login-error" class="error hidden" role="alert"></p>
+      </form>
+    </dialog>
 
     <script src="app.js"></script>
   </body>
